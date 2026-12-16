@@ -1,0 +1,57 @@
+name: Monthly Wikipedia check
+
+# Free check on the 1st of each month. If the Wikipedia pages behind the
+# pattern catalog changed, it opens one issue with the diff (GitHub emails the
+# repo owner about new issues). It never edits the catalog itself.
+
+on:
+  schedule:
+    - cron: "0 14 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare Wikipedia revisions with the baseline
+        id: check
+        run: |
+          set +e
+          python3 scripts/check_wikipedia_updates.py
+          code=$?
+          set -e
+          if [ "$code" = "2" ]; then exit 1; fi
+          echo "changed=$([ "$code" = "10" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Open an issue if the pages changed
+        if: steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create wikipedia-update --color 1d76db --description "Wikipedia source pages changed" 2>/dev/null || true
+          open=$(gh issue list --label wikipedia-update --state open --json number --jq 'length')
+          if [ "$open" != "0" ]; then
+            echo "An update issue is already open; not opening another."
+            exit 0
+          fi
+          report=$(ls updates/pending/*.md | tail -n 1)
+          head -c 60000 "$report" > issue-body.md
+          gh issue create --title "Wikipedia source pages changed ($(date +%Y-%m))" \
+            --label wikipedia-update --body-file issue-body.md
+
+      # GitHub turns off scheduled workflows in public repos after 60 days
+      # without activity. A one-line monthly commit keeps this check alive.
+      - name: Record the check date
+        run: |
+          date -u +%Y-%m-%d > updates/last-checked.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add updates/last-checked.txt
+          git commit -m "Monthly Wikipedia check" || exit 0
+          git push
